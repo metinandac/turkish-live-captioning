@@ -15,6 +15,7 @@ def main() -> None:
     transcribe = commands.add_parser("transcribe", help="WAV dosyasını Türkçe metne dönüştür")
     transcribe.add_argument("wav", type=Path, help="Türkçe konuşma içeren WAV dosyası")
     transcribe.add_argument("--model", default="small", help="Çok dilli Whisper modeli (varsayılan: small)")
+    transcribe.add_argument("--diarize", action="store_true", help="Kayıtta iki konuşmacıyı CPU ile etiketle")
     mic = commands.add_parser("mic-check", help="Mikrofon süresini ve ses seviyesini göster")
     mic.add_argument("--seconds", type=float, default=5, help="Yakalama süresi (saniye, varsayılan: 5)")
     mic.add_argument("--device", help="Giriş cihazının numarası veya adı; varsayılan: sistem mikrofonu")
@@ -54,16 +55,26 @@ def main() -> None:
         parser.error(f"WAV dosyası bulunamadı: {args.wav}")
     if args.wav.suffix.lower() != ".wav":
         parser.error("Lütfen .wav uzantılı bir ses dosyası seçin.")
+    if args.diarize:
+        from .diarization import DiarizationError, transcribe_diarized
+        try:
+            print("CPU: konuşmacı ayrıştırma ve Türkçe transkripsiyon başlatılıyor.", file=sys.stderr)
+            for caption in transcribe_diarized(args.wav, args.model):
+                print(f"[{caption.start:.3f} --> {caption.end:.3f}] {caption.speaker}: {caption.text}", flush=True)
+        except DiarizationError as exc:
+            parser.exit(1, f"Hata: {exc}\n")
+        except KeyboardInterrupt:
+            parser.exit(130, "\nİşlem durduruldu.\n")
+        return
     try:
-        from faster_whisper import WhisperModel
-    except ImportError:
-        parser.exit(1, "Hata: faster-whisper yüklenemedi. Kurulum için: python -m pip install -e .\n")
-    try:
+        from .transcription import load_model, transcribe
         print(f"Model yükleniyor: {args.model} (CPU, int8). İlk kullanımda indirilir.", file=sys.stderr)
-        model = WhisperModel(args.model, device="cpu", compute_type="int8")
-        segments, _ = model.transcribe(str(args.wav), language="tr", task="transcribe", beam_size=5)
+        model = load_model(args.model)
+        segments = transcribe(model, str(args.wav))
         for segment in segments:
             print(f"[{segment.start:.3f} --> {segment.end:.3f}] {segment.text.strip()}", flush=True)
+    except ImportError:
+        parser.exit(1, "Hata: faster-whisper yüklenemedi. Kurulum için: python -m pip install -e .\n")
     except Exception as exc:
         parser.exit(1, f"Hata: Transkripsiyon tamamlanamadı: {exc}\n")
 
