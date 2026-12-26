@@ -12,6 +12,10 @@ import numpy as np
 RATE = 16000
 
 
+class LiveError(RuntimeError):
+    """User-facing failure of an identified live processing component."""
+
+
 @dataclass
 class Word:
     start: float
@@ -62,7 +66,10 @@ class Subtitles:
 
 
 class WindowProcessor:
-    def __init__(self, model, emit, clock=time.monotonic, origin=None):
+    def __init__(self, model, emit, clock=time.monotonic, origin=None, *,
+                 step_seconds=2, overlap_seconds=None, on_timing=None):
+        if step_seconds <= 0 or step_seconds > 4 or overlap_seconds not in (None, 2):
+            raise ValueError("Geçersiz canlı pencere planı.")
         self.model = model
         self.subtitles = Subtitles(emit)
         self.clock = clock
@@ -72,16 +79,21 @@ class WindowProcessor:
         self.next_end = 2 * RATE
         self.total = 0
         self.last_end = 0
+        self.step = round(step_seconds * RATE)
+        self.overlap = overlap_seconds
+        self.on_timing = on_timing
 
     def feed(self, block):
         self.audio = np.concatenate((self.audio, block))
         self.total += len(block)
         while self.total >= self.next_end:
             self.process(self.next_end)
-            self.next_end += 2 * RATE
+            self.next_end += self.step
 
     def process(self, end, final=False):
-        start = max(0, end - 6 * RATE)
+        started = self.clock()
+        advance = (end-self.last_end) / RATE
+        start = max(0, end - 6 * RATE) if self.overlap is None else max(0, self.last_end-2*RATE)
         audio = self.audio[start - self.offset:end - self.offset].copy()
         words = []
         if len(audio) and float(np.sqrt(np.mean(audio ** 2))) >= 0.0001:
@@ -97,14 +109,22 @@ class WindowProcessor:
         self.subtitles.update(words, start / RATE, end / RATE,
                               self.clock() - self.origin, final)
         self.last_end = end
+        if self.on_timing is not None:
+            self.on_timing(dict(window_s=(end-start)/RATE, advance_s=advance,
+                                processing_s=self.clock()-started, end_s=end/RATE))
         # Son kısa pencerenin de çözülebilmesi için altı saniyeyi koru.
         discard_to = max(0, end - 6 * RATE)
         self.audio = self.audio[discard_to - self.offset:]
         self.offset = discard_to
 
     def finish(self):
-        if self.total:
+        if self.total > self.last_end:
             self.process(self.total, final=True)
+        elif self.total:
+            # Yeni ses yok: aynı pencereyi tekrar çözmeden son hipotezi tamamla.
+            self.subtitles.commit(self.subtitles.pending, self.clock()-self.origin)
+            self.subtitles.pending = []
+            self.subtitles.emit("temporary", [], self.clock()-self.origin)
 
 
 class Terminal:
@@ -127,7 +147,12 @@ class Terminal:
             self.width = len(line)
 
 
-def live(model_name="small", device=None, seconds=None):
+def live(model_name="small", device=None, seconds=None, *, diarize=False,
+         cpu_threads=4, diart_threads=2):
+    if diarize:
+        from .live_speakers import live_speakers
+        return live_speakers(model_name, device, seconds, cpu_threads=cpu_threads,
+                             diart_threads=diart_threads)
     import sounddevice as sd
     from faster_whisper import WhisperModel
 
@@ -135,7 +160,7 @@ def live(model_name="small", device=None, seconds=None):
         raise ValueError("Cihaz numarası negatif olamaz.")
     sd.check_input_settings(device=device, channels=1, dtype="float32", samplerate=RATE)
     print(f"Model yükleniyor: {model_name} (CPU, int8). Ctrl+C ile durdur.", flush=True)
-    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=cpu_threads, num_workers=1)
     blocks = queue.Queue(maxsize=300)  # 30 saniye; sessizce ses kaybetmek yerine hata ver.
     stop = threading.Event()
     errors = queue.SimpleQueue()
@@ -152,11 +177,12 @@ def live(model_name="small", device=None, seconds=None):
                     count = 1600 if target is None else min(1600, target - captured)
                     audio, overflow = stream.read(count)
                     if overflow:
-                        raise RuntimeError("Mikrofon tamponu taştı; ses kaybı nedeniyle oturum durduruldu.")
+                        raise LiveError("Mikrofon tamponu taştı; ses kaybı nedeniyle oturum durduruldu.")
                     try:
                         blocks.put_nowait(audio[:, 0].copy())
                     except queue.Full:
-                        raise RuntimeError("Transkripsiyon 30 saniyeden fazla geride kaldı. Daha küçük model kullanın.")
+                        raise LiveError("Whisper CPU çıkarımı yetişemedi: ses kuyruğu doldu (30 saniye). "
+                                        "--model base ile karşılaştırın.") from None
                     captured += len(audio)
         except Exception as exc:
             errors.put(exc)

@@ -321,6 +321,433 @@ kontrolü başarılı olsa bile model erişimi ayrıca başarısız olabilir.
 sorununu araştırın; bunu doğrudan token hatası olarak yorumlamayın.
 Önbelleği veya sanal ortamı silmeden tanılama çıktısını inceleyin.
 
+## Aşama 05: ayrı süreçte canlı konuşmacı ayrıştırma
+
+**Durum: Python 3.11.9 ile ayrı Diart ortamı ve gerçek WAV ön testi doğrulandı;
+seçilen üç konuşma aralığı kullanıcı tarafından dinlenerek onaylandı.
+Kullanıcı fiziksel mikrofonda kişilerin genel olarak doğru ayrıldığını,
+bazı bölümlerin belirsiz kaldığını ve Ctrl+C ile kaynakların bırakıldığını
+bildirdi. Bu sınırlı gözlem genel doğruluk ölçümü değildir.**
+`live --diarize` ayrı `.venv-diart` sürecini kullanır. Mevcut `live`,
+`mic-check`, WAV `--diarize` ve `diagnostics` davranışları korunur.
+
+Kontrolün başlangıcı Aşama 04'ü içeren `main` commit'i `15d7769`dur.
+Çalışma dalı: `feature/live-speaker-diarization`. Ortam Python 3.14.0,
+pyannote.audio 4.2.0, pyannote-core 6.1.0, PyTorch/torchaudio 2.11.0+cpu,
+NumPy 2.5.4 ve PyAV 18.1.0 içerir. `av<19` kısıtı korunur.
+
+### Doğrulanan engel
+
+Güncel yayımlanmış Diart 0.9.2 ve resmî ana dal bağımlılıkları
+`numpy>=1.20.2,<2.0.0` ister. Kurulu pyannote-core 6.1.0 ise `numpy>=2.0`
+ister; iki koşul aynı ortamda sağlanamaz. Pyannote.audio 4.2.0'ın
+`pyannote-core>=6.1.0` gereksinimi nedeniyle yalnızca NumPy'ı düşürmek de
+Aşama 04 ortamını bozacaktır. Kurulum yapmadan çalıştırılan kontrol:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --dry-run --only-binary=:all: "diart==0.9.2" "numpy>=2"
+```
+
+Sonuç: `ResolutionImpossible`; bu tek-ortam denemesi kurulum yapmadı.
+Aşağıdaki ayrı ortam kurulumu ana `.venv` sürümlerini değiştirmez. Gerçek
+modellerle WAV akış benzetimi ve kullanıcı tarafından fiziksel mikrofon
+denemesi yapıldı. Otomatik ölçümler ile kullanıcı gözlemlerinin kapsamı
+aşağıdaki ayrı bölümlerde belirtilir.
+
+Diart ayrı segmentasyon ve embedding modelleriyle artımlı kümeleme yapar.
+Community-1 kayıt pipeline'ı doğrudan bu iki model arayüzünün yerine
+konulamaz. Resmî desteklenen model listesinde `pyannote/segmentation`,
+`pyannote/segmentation-3.0` ve `pyannote/embedding` gibi modeller vardır;
+Community-1 için doğrudan kullanım gösterilmez. Varsayılan Diart yükleyicisi
+`use_auth_token` kullanırken kurulu pyannote 4.2 API'si `token` parametresini
+tanımlar; NumPy engeli çözülse bile yükleyici uyarlaması ayrıca doğrulanmalıdır.
+Diart'ın dokümanındaki FFmpeg/PortAudio/libsndfile koşulları da yeni ortam
+için ayrıca kontrol edilmelidir. `av<19` bu NumPy/API sorunlarını çözmez.
+
+### Seçilen yol: ayrı ortam ve ayrı süreç
+
+Ana uygulama ve Aşama 04 mevcut `.venv` içinde korunur. Python 3.11.9 x64
+ile `.venv-diart` oluşturuldu ve Git tarafından dışlandığı doğrulandı.
+Ayrı ortamda Diart 0.9.2, NumPy 1.26.4, pyannote.audio 3.3.2,
+pyannote-core 5.0.0, PyTorch/torchaudio 2.5.1+cpu ve torchvision 0.20.1+cpu
+importları doğrulandı. Paket çözümlemesi tek başına yeterli olmadı:
+pyannote-core 5'in kullandığı `matplotlib.cm.get_cmap` yeni Matplotlib'de
+kaldırıldığı için import hatası alındı; Matplotlib 3.8.4 ile düzeltildi.
+
+`requirements-diart.txt`, kurulu 111 paketin tam sürümlerini ve resmî CPU
+indeksini içerir. Kurulum, import, pip check, iki gerçek modelin CPU'ya
+yüklenmesi ve `iki_kisi.wav` akış benzetimi doğrulandı. Bu, farklı kayıtlar
+için genel doğruluk kanıtı değildir. Bu dosyayı ana `.venv`
+içine kurmayın; proje için `pip install -e .[diarization]` komutunu da Diart
+ortamında çalıştırmayın. Python 3.11.9 kurulu bir makinede sıfırdan kurulum:
+
+```powershell
+py -3.11 -m venv .venv-diart
+.\.venv-diart\Scripts\python.exe -m pip install --no-compile -r requirements-diart.txt
+.\.venv-diart\Scripts\python.exe -m pip check
+```
+
+### Gerçek model erişimi ve yeniden çalıştırılabilir ön test
+
+Bu ön test için seçilen ek modeller:
+[pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
+ve [pyannote/embedding](https://huggingface.co/pyannote/embedding).
+Her ikisinin model koşullarını aynı Hugging Face hesabında inceleyip kabul
+edin. Fine-grained token kullanılıyorsa bu gated modellere okuma kapsamını
+da etkinleştirin. Community-1 erişimi bu izinleri otomatik sağlamaz.
+Mevcut ortak yapılandırma kullanılır: önce ortam `HF_TOKEN`, yoksa proje
+kökündeki `.env`. Token ve hesap bilgileri yazdırılmaz.
+
+Proje kökünde gerçek model ve WAV ön testini çalıştırın:
+
+```powershell
+.\.venv-diart\Scripts\python.exe -m turkce_altyazi.diart_probe --wav iki_kisi.wav --show-turns
+```
+
+İlk erişim kontrolünde iki model için de HTTP 403 alınmıştı. Model erişimi
+sağlandıktan sonra kimlik doğrulaması, her iki gerçek modelin yüklenmesi ve
+WAV akış benzetimi başarılı oldu. Token veya hesap bilgisi yazdırılmadı.
+
+Araç iki gerçek modeli CPU'ya yükler;
+WAV'ı bellekte mono 16 kHz'e çevirip beş saniyelik, yarım saniye kaydırılan
+pencerelerle tek bir Diart pipeline'ında işleyecektir. Ses dosyası yazılmaz
+ve sunucuya yüklenmez. Başlangıç ve son sesin kaybolmaması için sıfır dolgu
+ve kayıt başlangıcına göre pencere zamanları kullanılır. Model ağırlıkları
+Hugging Face önbelleğine indirilir. İki küme, geri dönen küme ve zaman sınırları
+kontrol edilir; küme kimliğinin gerçek kişiyle eşleşmesi insan incelemesi
+gerektirir. Yazılacak `processing_s` ve `rtf` değerleri dosya benzetiminin
+işlem süresidir; canlı etiket gecikmesi veya ASR gecikmesi değildir.
+
+### Tek küme sorununun teşhisi ve önce/sonra kontrolü
+
+Ham Diart kimlikleri sayıldığında başlangıçtaki `speaker_count=1` doğruydu;
+Diart'ın iç küme sayısı da 1'di. Sorun `max_speakers=2` ayarıyla ortaya çıktı:
+segmentation-3.0 üç yerel kanal üretir. Diart 0.9.2 eşleyicisi dikdörtgen
+3x2 atama matrisinde SciPy'nin döndürdüğü satır kimliklerini korumaz.
+Örneğin yalnızca yerel kanal 2'nin global 0'a atanması gereken gerçek Diart
+eşleyici testi 3x2'de `{}`, 3x3 ve 3x20'de `{2: 0}` döndürdü. Böylece
+etiketlerin kaybolması kabul testi veya çıktı sayımından bağımsız üretildi.
+
+Düzeltme: `max_speakers` resmî varsayılan 20 oldu. Model yüklendikten sonra
+üst sınırın yerel kanal sayısından küçük olması erken hatayla reddedilir.
+Bu bir üst sınırdır; iki küme oluşturulmasını zorlamaz. `delta_new=1.0`,
+`tau_active=0.6`, `rho_update=0.3`, beş saniyelik pencere, 0.5 saniyelik
+kaydırma ve 1.5 saniyelik yapılandırılmış gecikme korunur. Modeller değişmedi.
+
+| delta_new | global üst sınır | Çıktı kümesi | Sonuç |
+| --- | --- | --- | --- |
+| 1.0 | 2 | 1 | Önce: geri dönüş yok; uyumsuz kanal kapasitesi |
+| 0.5 | 2 | 2 | Güvenilmez: uyumsuz kapasite ve kısa geri dönüş parçası |
+| 0.5 | 20 | 5 | Fazla küme; reddedildi |
+| 0.7 | 20 | 3 | Fazla küme; reddedildi |
+| 1.0 | 20 | 2 | Sonra: speaker0 → speaker1 → speaker0 görüldü |
+
+Son satır varsayılan komutla da tekrarlandı. Kabul koşulu hâlâ tam iki
+gerçek çıktı kümesi ve ilk kümenin geri dönüşüdür. Ek olarak örtüşen
+aralıkların liste sırasından doğabilecek sahte A-B-A dizileri artık geri
+dönüş sayılmaz; yalnızca tek konuşmacılı zaman parçaları değerlendirilir.
+Ham kimlikler yeniden adlandırılmaz veya birleştirilmez.
+
+Ses kontrolü: kaynak 48 kHz stereo, model girişi 16 kHz mono `float32`.
+Mono RMS 0.11792, tepe 0.99269, kırpılan örnek oranı 0'dır. İki kaynak kanal
+arasındaki en büyük fark yaklaşık 0.0000305'tir; ortalama kanal dönüşümünde
+anlamlı faz iptali gözlenmedi. Kayıt süresi 37.54 saniye ve 85 pencere işlendi.
+
+Kullanıcının dinleyerek doğruladığı seçili aralıklar:
+
+- A: 5.20–7.80 saniye, `speaker0`.
+- B: 9.70–10.65 saniye, `speaker1`.
+- C: 11.20–12.45 saniye, `speaker0`.
+
+Kullanıcı A ile C'nin aynı kişi, B'nin farklı kişi olduğunu onayladı.
+Bu sınırlı kontrol bütün kaydın kusursuz etiketlendiğini veya farklı
+kayıtlardaki genel doğruluğu kanıtlamaz. Kısa yanlış etiketler ve örtüşmeler
+kalabilir; DER veya ayrı test kümesi ölçümü yapılmadı.
+
+Güvenli ayrıntılı tanılama:
+
+```powershell
+.\.venv-diart\Scripts\python.exe -m turkce_altyazi.diart_probe --wav iki_kisi.wav --show-turns --trace-clustering --report data/diart-fixed.json
+```
+
+`data/` JSON raporları yalnızca ses ölçeği, zamanlar, ham küme kimlikleri,
+geometrik uzaklıklar ve ayarları içerir; embedding vektörleri, token veya
+konuşma metni içermez. `data/` ve kısa dinleme kopyalarının bulunduğu
+`recordings/` Git dışındadır. Geometrik uzaklıklar güven puanı değildir.
+Son benzetim 5.515 saniyede tamamlandı (RTF 0.147); bu dosya işlem süresidir,
+canlı etiket gecikmesi değildir. `latency=1.5` ölçülmüş değil, yapılandırılmış
+Diart gecikmesidir.
+
+### Canlı kullanım ve süreç sınırı
+
+Kurulumdan ve model erişimi ön testinden sonra proje kökünde:
+
+```powershell
+.\.venv\Scripts\python.exe -m turkce_altyazi live --model small --diarize
+```
+
+İsteğe bağlı `--device 1` veya `--seconds 30` kullanılabilir. `--cpu-threads 4`
+Whisper'ı, `--diart-threads 2` ayrı Diart sürecini sınırlar; bu değerler
+başlangıçta açıkça gösterilir. Diart inter-op iş parçacığı sayısı 1'dir.
+Bu ayarlar yalnızca canlı çalışma içindir; WAV/Community-1 ortamı değişmez.
+Ana uygulama
+mevcut `.venv` içindeki Whisper CPU/int8 hattını yeniden kullanır. Diart,
+`.venv-diart\Scripts\python.exe` ile CPU üzerinde ayrı alt süreçte çalışır;
+Community-1 yerine yukarıda doğrulanan segmentation/embedding modellerini
+ve aynı yapılandırmayı kullanır. `max_speakers=20` kapasite sınırıdır;
+20 kişinin bulunduğu veya iki kişinin garanti algılanacağı anlamına gelmez.
+Ana ortamın bağımlılıkları değiştirilmez. İki süreç de ortak `get_hf_token`
+yapılandırmasını kullanır: ortam değişkeni önceliklidir, yoksa proje kökündeki
+`.env` okunur. Token iletişim mesajlarına veya loglara eklenmez.
+
+Modeller hazır olduktan sonra ana süreç mikrofonu **bir kez** açar. 16 kHz,
+mono, float32 ve en fazla 100 ms'lik aynı ses blokları Whisper kuyruğuna ve
+Diart sürecine gönderilir. Alt süreç mikrofon açmaz. Ses dosyası yazılmaz.
+Ses örneği 0 ortak oturum başlangıcıdır; bütün model zamanları örnek sayısı /
+16000 ile hesaplanır. Konuşmacı kümeleri tek Diart pipeline'ında tutulur,
+ilk gözlenme sırasıyla `Kişi 1`, `Kişi 2` olarak adlandırılır; her pencerede
+yeniden başlatılmaz. Bunlar kimlik tanıma veya model güven puanı değildir.
+
+### IPC v1: küçük ve sınırlı iletişim biçimi
+
+stdin/stdout üzerinden her satır bir JSON mesajıdır (en fazla 128 KiB).
+Ses örnekleri little-endian float32 PCM olarak base64 taşınır; ses için
+sıkıştırma veya geçici dosya kullanılmaz. Temsili mesajlar:
+
+```json
+{"kind":"ready","version":1,"sample_rate":16000}
+{"kind":"audio","seq":0,"start_sample":0,"frames":1600,"pcm":"<base64 PCM>"}
+{"kind":"turns","covered_until":1.5,"turns":[[1.0,1.5,0]],"inference_s":0.08}
+{"kind":"finish","end_sample":480000}
+{"kind":"done","end_sample":480000}
+{"kind":"error","code":"inference"}
+```
+
+`audio`/`finish` ana süreçten, diğer mesajlar Diart'tan gelir. Sıra numarası,
+başlangıç örneği, blok boyutu, sonlu zamanlar ve kapsanan zamanın geriye
+gitmemesi denetlenir. `covered_until`, işlenen çıktı zaman sınırıdır;
+konuşma veya güven garantisi değildir. Model hataları yalnızca izin verilen
+`model_load`, `protocol`, `inference` kodlarıyla taşınır; ham hata/traceback
+ve alt süreç stderr'i terminale aktarılmaz. Ayrıntılı model teşhisi için
+güvenli `diart_probe` ön testini kullanın.
+
+Whisper ses kuyruğu ve Diart gönderim kuyruğu ayrı ayrı 300 blokla (30 saniye),
+Diart sonuç kuyruğu 300 mesajla sınırlıdır. Tampon taşması, kuyruk dolması,
+bozuk IPC veya alt süreç çökmesinde oturum görünür hatayla durur; ses kaybı
+sessizce gizlenmez. Whisper kuyruğunda beş saniyeden fazla ses birikmesi
+veya Diart'ın beş saniyeden fazla geride kalması terminalde bildirilir.
+Etiket güncelleme geçmişi son 100 kesin satır
+ve 120 saniyeyle sınırlıdır; zaman çizelgesinde 10.000 aralık sınırı vardır.
+Bu sınırın aşılması da hatadır. Güncelleme süresi dolan belirsiz etiket
+belirsiz kalır ve görünür bildirim üretilir.
+
+### Geçici metin, etiket güncellemesi ve gecikme ölçümü
+
+Konuşmacılı canlı akış ilk çıkarımı 2 saniyede, sonraki çıkarımları her
+4 saniyelik yeni seste yapar. Pencereler en fazla 6 saniye, örtüşme 2
+saniyedir; son iki saniyeyi geçici tutan metin mantığı korunur. Kalan kısa
+son pencere yalnızca gerekli örtüşmeyi içerir. Bitişte yeni ses yoksa aynı
+pencere yeniden çözülmez. Ses atlayarak son pencereye sıçrama yapılmaz.
+Konuşmacısız `live` komutunun mevcut 2 saniyelik çıkarım aralığı korunur.
+Kelime zamanları Diart aralıklarıyla
+eşleştirilir; yeterli tek-konuşmacı örtüşmesi yoksa `Konuşmacı belirsiz`
+gösterilir. Etiket sonradan gelirse aynı `#id` güncellenir, metin yeni kesin
+satır olarak eklenmez. VT destekleyen VS Code terminalinde son sekiz satır
+yerinde çizilir. Çıktı yönlendirilirse veya VT kullanılamazsa kimlikli JSON
+olayları yazılır: `final` bir kez, `label_update` aynı kimlik için metni
+tekrarlamadan yalnızca etiket ve ölçümleri taşır.
+
+Üç ölçüm ayrı tutulur ve aynı oturum saatine dayanır:
+
+- `Δilk`: satırdaki bütün mevcut kelimelerin ilk görüldüğü anların en geç
+  olanı eksi son kelimenin ses bitişi. Tam satır hipotezinin hazır olmasını
+  ölçer; ilk kelimenin tek başına görünmesiyle aynı ölçüm değildir.
+- `Δkesin`: satırın metin olarak kesinleşme anı eksi son kelimenin bitişi.
+- `Δkonuşmacı`: satırdaki bütün kelimeler güvenilir biçimde eşleştiğinde,
+  gereken Diart sonuçlarının ana süreç tarafından alınma anlarının en geç
+  olanı eksi son kelimenin bitişi. Henüz eşleşmeyen kelime varsa `bekliyor`.
+
+JSON olayları `first_at`, `finalized_at`, `speaker_ready_at` ham oturum
+zamanlarını da içerir. Negatif gecikmeler sıfıra kırpılır. Konuşmacı sonucu
+ASR metninden önce hazır olabilir. Bu ölçümler donanım mikrofon gecikmesi
+kalibrasyonu veya terminalin fiziksel çizim süresi değildir. Yapılandırılmış
+Diart `latency=1.5` bunların yerine ölçülmüş sonuç olarak kullanılamaz.
+
+Ctrl+C sırasında kalan geçici kelime sayısı açıkça bildirilir; bunlar zorla
+kesinleştirilmez. Mikrofon ve alt süreç kapatılır. Süreli normal bitişte
+Whisper'ın mevcut son pencere davranışı korunur, Diart son ses için sıfır
+dolguyla boşaltılır; etiketleri bekleme süresi en fazla 20 saniyedir.
+
+### Otomatik testler ve WAV akış ölçümleri
+
+Ana ortamda 60 testin 59'u geçti; yalnızca Diart ortamına özgü gerçek
+eşleyici testi atlandı. Diart ortamında IPC/ön test/eşleyici, altyazı ve
+canlı oturum gruplarındaki 27 test geçti. Her iki ortamda `pip check` temiz.
+Mevcut `transcribe ornek.wav` komutu gerçek Türkçe çıktı verdi.
+
+İlk entegrasyonda 37.54 saniyelik `iki_kisi.wav`, tek mikrofon kaynağı yerine gerçek zaman
+hızında beslenerek gerçek Whisper ve ayrı Diart süreciyle denendi. Kaynak
+bir kez açıldı, iki kişi etiketi üretildi, 18 kesin satırın kimlikleri tekildi,
+gecikmiş bir etiket güncellemesi görüldü ve kaynak/iş parçacıkları kapandı.
+Yeni alt sürecin çıktısı ayrıca kullanıcının dinleyerek doğruladığı
+A/B/C aralıklarında `Kişi 1 → Kişi 2 → Kişi 1` verdi; bütün konuşmacı
+zamanları 0–37.54 saniye içinde kaldı.
+Bu ilk, düzeltme öncesi koşudaki ortalama / en yüksek gecikmeler:
+
+| Ölçüm | Ortalama | En yüksek | Kapsam |
+| --- | --- | --- | --- |
+| İlk tam satır hipotezi | 13.12 sn | 22.74 sn | 18 satır |
+| Metnin kesinleşmesi | 14.98 sn | 22.74 sn | 18 satır |
+| Bütün kelimelerin konuşmacısının hazır olması | 4.45 sn | 23.43 sn | 7 tam eşleşen satır |
+
+Diğer 11 satırda en az bir kelime belirsiz kaldığından tam satır konuşmacı
+gecikmesi hesaplanmadı; bunlar sıfır veya başarılı eşleşme sayılmadı.
+CPU bu koşuda Whisper için gerçek zamana yetişmedi; bu değerler düşük
+gecikme garantisi değildir. Daha uzun oturumda 30 saniyelik kuyruk dolarsa
+oturum ses kaybını gizlemek yerine duracaktır. Sonuçlar fiziksel mikrofon
+ölçümü değil, bu makinedeki dosyadan beslenen akış ölçümüdür.
+
+### CPU darboğazı ve tekrarlanabilir uzun akış ölçümü
+
+Eski planda her 2 saniyede son 6 saniye tekrar çözülüyordu: kararlı akışta
+ses yaklaşık üç kez işleniyordu. Gerçek mikrofon testinde Whisper kuyruğu
+dolarken Diart kuyruğu boştu. Aynı durum gerçek zaman hızında WAV ile de
+üretildi: ortalama pencere işlemi 3.09 saniye, yeni iş aralığı 2 saniye;
+82.1 saniyelik seste 30 saniyelik kuyruk doldu. AMD Ryzen AI 7 350 makinede
+8 fiziksel / 16 mantıksal çekirdek var. İlk Whisper ayarı 4, PyTorch
+intra/inter-op varsayılanları 8/8 idi. Eski pencere planı korunup yalnızca
+Diart 2/1'e sınırlandığında, karşılaştırılabilir 6–36 saniye pencerelerinin
+ortalama işlemi 3.15'ten 3.05 saniyeye indi. Bu küçük fark kaynak
+çekişmesinin başlıca neden olduğunu kanıtlamaz; 2 saniyelik iş bütçesi
+hâlâ aşılıyordu. Kuyruk büyütülmedi; yukarıdaki 4 saniyelik plan uygulandı.
+Model varsayılanı `small`, `beam_size=5`, Türkçe ve kelime zamanları korunur.
+
+Yeni plan gerçek modellerle, aynı WAV üç kez aralıksız gerçek zaman hızında
+beslenerek ve modeller sırayla çalıştırılarak karşılaştırıldı:
+
+| Plan / model | Yakalanan ses | Ortalama pencere işlemi | En büyük bekleyen ses | Sonuç |
+| --- | --- | --- | --- | --- |
+| Önce: 2 sn adım / small | 82.10 sn | 3.09 sn | 30.1 sn | Kuyruk doldu, durdu |
+| Sonra: 4 sn adım / small | 112.62 sn | 3.10 sn | 3.3 sn | Tamamlandı |
+| Sonra: 4 sn adım / base | 112.62 sn | 1.21 sn | 3.1 sn | Tamamlandı |
+
+Yeni iki koşu da 29 pencere ve 28 kesin altyazı üretti; kaynak bir kez açılıp
+kapandı, alt süreç kapandı. Son pencerenin ses bitişine göre gecikmesi
+`small` için 4.30, `base` için 3.12 saniyeydi. Son kısmi pencere de ölçüme
+dahildir. Tam kesin satırların ortalama metin gecikmesi sırasıyla 5.36 ve
+3.44 saniye oldu; bu, yukarıda tanımlanan tam satır ölçümüdür.
+
+| Ses dilimi | small ortalama bekleyen ses | base ortalama bekleyen ses |
+| --- | --- | --- |
+| 0–30 sn | 1.07 sn | 0.13 sn |
+| 30–60 sn | 1.13 sn | 0.14 sn |
+| 60–90 sn | 1.22 sn | 0.27 sn |
+| 90–112.62 sn | 1.20 sn | 0.16 sn |
+
+Bu süre boyunca artan kuyruk eğilimi görülmedi; geçici yükselmeler geri indi.
+`small` toplam işlenen ses / kaynak ses oranı 1.50 oldu; eski kararlı 6/2
+planının yaklaşık 3 kat tekrar yükü azaltıldı. Kuyruk ölçümü 200 ms aralıkla
+kaynak tarafından üretilen eksi işlemciye alınan örneklerdir; teslim halindeki
+en fazla 100 ms blok da dahil olabilir. Bu yüzden hata koşusunda 30.1 sn
+görülmesi, üretim kuyruğunun 300 blok sınırının büyütüldüğü anlamına gelmez.
+
+Terminal artık son Whisper pencere işlem süresini, yeni ses miktarını,
+pencere boyutunu, bekleyen sesi ve ayrı Diart gecikme/kuyruğunu gösterir.
+Pencere işlem süresi ses ön işleme, VAD ve kelime zamanlarını da içerir;
+yalnızca `transcribe()` çağrısı değil, tembel segment iterator'ının tamamen
+tüketilmesi ölçülür. Kuyruk dolması Whisper yetişememe hatası olarak
+bildirilir; mikrofon açılamadı mesajıyla karıştırılmaz.
+
+Mikrofon açmadan aynı üretim yolunda üç WAV tekrarı (112.62 saniye) için:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/benchmark_live.py --model small --repeats 3 --report data/perf-small.json
+.\.venv\Scripts\python.exe scripts/benchmark_live.py --model base --repeats 3 --report data/perf-base.json
+```
+
+Bu iki komutu eşzamanlı değil, sırayla çalıştırın. Araç tek ses kaynağını
+gerçek zaman hızında besler; gerçek Whisper ve Diart süreçlerini çalıştırır.
+JSON raporu pencere süreleri, zamanla kuyruk büyüklüğü, 30 saniyelik
+dilimlerin ortalama/en yüksek kuyruğu ve yerel transkripsiyon metnini içerir.
+`data/` Git dışındadır; raporda token veya ses örnekleri bulunmaz. Model
+önbellekte değilse ilk kullanımda indirilir. `--legacy-schedule` eski 6/2
+planını, `--cpu-threads` ve `--diart-threads` açık iş parçacığı ayarlarını
+karşılaştırmak içindir. Araç üretim varsayılanlarını kalıcı olarak değiştirmez.
+
+`base` daha düşük kapasiteli bir hız alternatifidir; varsayılan otomatik
+değiştirilmez. Bu kaydın insan tarafından hazırlanmış tam referans metni
+olmadığından WER/doğruluk farkı ölçülmüş sayılmaz. Hızlı olması Türkçe özel
+isimleri ve bütün kelimeleri aynı doğrulukla tanıdığını göstermez.
+Örneğin aynı başlangıçta `small` “Merhaba nasılsın?”, `base` “Merhaba
+hassasın” üretti; iki hipotez eşdeğer değildir. Yerel JSON raporlarındaki
+metinler kayıtla dinlenerek karşılaştırılabilir. Bu gözlem tek başına
+genel doğruluk puanı değildir. Uzun
+tekrarlı dosya testi de yeni konuşmalarla saatlerce kararlılık garantisi
+değildir; fiziksel mikrofonla en az 3–5 dakika sürekli konuşma ve kuyruk
+eğilimi ayrıca kontrol edilmelidir.
+
+İş parçacığı ayarlarının kaynakları:
+[CTranslate2 CPU performans önerileri](https://opennmt.net/CTranslate2/performance.html),
+[PyTorch intra-op](https://docs.pytorch.org/docs/stable/generated/torch.set_num_threads.html),
+[PyTorch inter-op](https://docs.pytorch.org/docs/stable/generated/torch.set_num_interop_threads.html).
+
+Otomatik testler tek mikrofon alımını, ASR çıkarımı sırasında alımın
+devam etmesini, aynı örneklerin aktarılmasını, sınırlı kuyrukları, bozuk IPC
+ve süreç hatalarını, gecikmiş etiketin aynı kimliği güncellemesini,
+belirsiz/örtüşen konuşmayı ve Ctrl+C/kaynak temizliğini kapsar.
+
+### Fiziksel mikrofon: kullanıcı tarafından bildirilen gözlemler
+
+Bu bölüm otomatik WAV raporu değil, kullanıcının kendi mikrofon denemelerine
+ilişkin bildirimidir. Önceki pencere planında bildirilen değerler:
+
+| Kullanıcı bildirimi | Değer / sonuç |
+| --- | --- |
+| Whisper bekleyen ses | Yaklaşık 28 saniyeye çıktı |
+| Diart gecikme göstergesi | 1.5 saniye |
+| Diart ses kuyruğu | 0/300 |
+| Metin gecikmeleri | 30–41 saniyeye ulaştı |
+| Oturumun bitişi | Whisper'ın 30 saniyelik kuyruğu dolunca durdu |
+
+Bu değerler düzeltme öncesi fiziksel mikrofon testine aittir. Diart'ın
+1.5 saniyelik göstergesi, ayrı ölçülmüş uçtan uca konuşmacı etiketi gecikmesi
+olarak yorumlanmaz. Sonraki 112.62 saniyelik WAV karşılaştırmasının sayıları
+bu fiziksel mikrofon ölçümlerinin yerine geçmez.
+
+Son fiziksel mikrofon denemesi için kullanıcı şunları bildirdi:
+
+- Kişiler genel olarak doğru ayrıldı.
+- Bazı bölümler `Konuşmacı belirsiz` kaldı.
+- Ctrl+C ile mikrofon ve Diart süreci serbest bırakıldı.
+
+Son deneme için model adı, oturum süresi ve yeni sayısal gecikme/kuyruk
+değerleri paylaşılmadı. Bu nedenle düzeltme sonrası fiziksel mikrofonda
+gecikmenin birikmediği veya belirli bir gecikmeye indiği doğrulanmış sayılmaz.
+İlk kişinin dönüşü, sessizlik/kısa duraklama, geciken etiketin aynı satırda
+güncellenmesi, Windows terminalinin yerinde çizimi ve Ctrl+C sonrasında
+yeniden başlatma için ayrı sonuç bildirilmedi; bunlar gözleme dayanarak
+başarılı sayılmadı.
+
+Bu kullanıcı gözlemleri konuşmacı doğruluğu yüzdesi, DER/WER veya farklı
+ortamlarda genel başarı iddiası oluşturmaz. Belirsiz kalan bölümler doğru
+eşleşme olarak sayılmaz.
+Tek WAV'daki başarı genel konuşmacı doğruluğu kanıtı değildir. Gürültü,
+çok kısa sözler, eşzamanlı konuşma ve CPU yükü hatalı/belirsiz etiketlere
+ve gecikmeye yol açabilir. Oturumlar arasında kişi kimliği korunmaz.
+
+Resmî kaynaklar:
+[Diart bağımlılıkları](https://github.com/juanmc2005/diart/blob/main/requirements.txt),
+[PyPI Diart 0.9.2](https://pypi.org/project/diart/0.9.2/),
+[Diart modelleri ve özel yükleyiciler](https://github.com/juanmc2005/diart#-models),
+[Diart yükleyici kodu](https://github.com/juanmc2005/diart/blob/main/src/diart/models.py),
+[Diart atama eşleyicisi](https://github.com/juanmc2005/diart/blob/main/src/diart/mapping.py),
+[kümeleme eşikleri](https://github.com/juanmc2005/diart/blob/main/src/diart/blocks/clustering.py),
+[pyannote.audio 4.2.0 bağımlılıkları](https://github.com/pyannote/pyannote-audio/blob/4.2.0/pyproject.toml).
+
+Python adayı için kaynaklar:
+[NumPy 1.26 Python desteği](https://numpy.org/doc/1.26/release/1.26.0-notes.html),
+[Windows Python install manager](https://docs.python.org/3/using/windows.html).
+
 Resmî kaynaklar: [pyannote.audio](https://github.com/pyannote/pyannote-audio),
 [bellekten ses girişi](https://github.com/pyannote/pyannote-audio/blob/main/src/pyannote/audio/core/io.py),
 [PyTorch kurulumu](https://pytorch.org/get-started/locally/),
