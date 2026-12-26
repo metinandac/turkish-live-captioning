@@ -8,6 +8,7 @@ dist/
 
 # Sanal ortamlar ve yerel erişim bilgileri
 .venv/
+.venv-diart/
 venv/
 .env
 .env.*

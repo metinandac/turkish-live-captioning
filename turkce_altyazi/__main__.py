@@ -23,6 +23,9 @@ def main() -> None:
     streaming.add_argument("--model", default="small", help="Çok dilli model (varsayılan: small)")
     streaming.add_argument("--device", help="Mikrofon numarası veya adı")
     streaming.add_argument("--seconds", type=float, help="İsteğe bağlı oturum süresi")
+    streaming.add_argument("--diarize", action="store_true", help="Ayrı Diart süreciyle canlı konuşmacı etiketleri")
+    streaming.add_argument("--cpu-threads", type=int, default=4, help="Whisper CPU iş parçacıkları (varsayılan: 4)")
+    streaming.add_argument("--diart-threads", type=int, default=2, help="Diart CPU iş parçacıkları (varsayılan: 2)")
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
@@ -30,6 +33,8 @@ def main() -> None:
     if args.command in ("mic-check", "live"):
         if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
             parser.error("--seconds sonlu ve sıfırdan büyük olmalıdır.")
+        if args.command == "live" and not (1 <= args.cpu_threads <= 64 and 1 <= args.diart_threads <= 64):
+            parser.error("CPU iş parçacığı sayıları 1–64 olmalıdır.")
         from .microphone import mic_check
 
         device = args.device
@@ -41,12 +46,17 @@ def main() -> None:
         try:
             if args.command == "live":
                 from .live import live
-                live(args.model, device, args.seconds)
+                live(args.model, device, args.seconds, diarize=args.diarize,
+                     cpu_threads=args.cpu_threads, diart_threads=args.diart_threads)
             else:
                 mic_check(args.seconds, device)
         except KeyboardInterrupt:
             print("\nDurduruldu; mikrofon serbest bırakıldı.")
         except Exception as exc:
+            if args.command == "live":
+                from .live import LiveError
+                if isinstance(exc, LiveError):
+                    parser.exit(1, f"Hata: {exc}\n")
             parser.exit(1, f"Hata: Mikrofon açılamadı veya ses alınamadı: {exc}\n"
                         "Cihazı, Windows mikrofon izinlerini ve kurulumu kontrol edin.\n"
                         "Cihaz listesi: python -m sounddevice\n")
