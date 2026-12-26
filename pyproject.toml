@@ -10,5 +10,13 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["faster-whisper>=1.2.1,<2", "av<19", "sounddevice>=0.5,<0.6", "numpy>=1.26"]
 
+[project.optional-dependencies]
+diarization = [
+    "pyannote.audio==4.2.0",
+    "torch==2.11.0",
+    "torchaudio==2.11.0",
+    "torchcodec==1.0.0",
+]
+
 [tool.setuptools]
 packages = ["turkce_altyazi"]
