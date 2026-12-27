@@ -25,3 +25,8 @@ recordings/
 *.onnx
 *.safetensors
 *.task
+*.model
+*.avi
+*.mov
+*.mkv
+*.webm
