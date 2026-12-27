@@ -10,6 +10,8 @@ ekler.
 **Aşama 03**, mikrofon sesinden terminalde geçici ve kesin Türkçe altyazı üretir.
 **Aşama 06**, bağımsız OpenCV penceresinde yüz ve ağız bölgelerini gösterip
 oturum içi görsel kişi kimliği ve geometrik iz üretir; altyazı-yüz eşleştirmesi yapmaz.
+**Aşama 07**, sesli video kaydında TalkNet ile konuşan yüzün skor ve zaman
+aralıklarını çıkarır. Canlı mikrofon veya altyazı-yüz bağlantısı içermez.
 
 PyAV bağımlılığı `av<19` ile sınırlandırılır: faster-whisper 1.2.1'in kullandığı
 `metadata_errors` argümanı PyAV 19'da kaldırılmıştır. Kurulum komutu uyumlu
@@ -1068,3 +1070,53 @@ Resmî kaynaklar:
 [tek OpenCV paketi kullanımı](https://pypi.org/project/opencv-python/),
 [OpenCV YuNet/SFace hizalama ve özellik API'si](https://docs.opencv.org/4.x/d0/dd4/tutorial_dnn_face.html),
 [OpenCV Zoo SFace modeli ve lisansı](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface).
+
+## Aşama 07: kayıtta aktif konuşmacı kontrolü
+
+`main`, Aşama 06'nın `0cbebf4` commit'ini `ad7fe9f` birleştirmesiyle
+içeriyordu; temiz çalışma ağacından `feature/active-speaker-detection`
+dalı açıldı. Mevcut `.venv` Python 3.14/CPU ortamı korundu; yalnızca
+`python_speech_features==0.6` eklendi. `.venv-diart` değiştirilmedi.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[camera,active-speaker]"
+.\.venv\Scripts\python.exe -m turkce_altyazi active-speaker-check "iki_kisi.mp4"
+```
+
+Önizlemeye dosyanın sesini de eklemek ve sayısal raporu saklamak için:
+
+```powershell
+.\.venv\Scripts\python.exe -m turkce_altyazi active-speaker-check "iki_kisi.mp4" --play-audio --report data/active-speaker.json
+```
+
+Bu dosyada gerçek modelle hesaplanan mevcut raporu, tekrar model çıkarımı
+yapmadan sesli incelemek için:
+
+```powershell
+.\.venv\Scripts\python.exe -m turkce_altyazi active-speaker-check "iki_kisi.mp4" --review data/stage07-talknet.json --play-audio
+```
+
+`--review` yalnızca elinizdeki rapor dosyası varsa çalışır; rapor ve model
+ağırlıkları Git'te bulunmaz. Video SHA-256 değeri ve model sürümü uyuşmalıdır.
+Yeni bir kopyada önce `--report` ile rapor üretin. `--start 6.24 --seconds 1`
+dosya zamanında kısa bölüm seçer. `--no-preview` pencere açmadan özet/rapor
+üretir. Bir çağrıda en fazla 300 saniye işlenir; uzun kayıt için açıkça bölüm
+seçilir. Önizleme q, pencere kapatma veya Ctrl+C ile kapanır. Ses çalmak için
+yalnızca dosya ses çıkışı açılır; mikrofon açılmaz. Kaynaklar ve RAM'deki
+kimlik şablonları/kırpmalar bırakılır; ham ses/kare/kırpma dosyası üretilmez.
+
+Sonuçlar `Konuşuyor`, `Konuşmuyor`, `Belirsiz` durumlarıdır. Skorlar
+kalibre edilmiş olasılık değildir. Birini seçmek için yüzler arasında
+argmax yapılmaz; aynı anda birden fazla veya hiçbir konuşan yüz olabilir.
+Sessizlik, kimlik belirsizliği ve eksik veri belirsiz bırakılır.
+
+Gerçek `iki_kisi.mp4` kontrolü: 34.549812 saniye, 864 örnek kare, yedi güvenilir
+iz bölümü. Toplam 195.62 saniye, TalkNet çıkarımı 81.92 saniye, RTF 5.66;
+bu bir dosya işleme ölçümüdür, canlı sistem gecikmesi değildir. 724 karede
+iki kabul edilmiş takip kimliği birlikte vardı; bu bir doğruluk oranı değildir.
+Kullanıcı önizlemenin genel olarak doğru göründüğünü bildirdi. Kesin A–B–A,
+sessizlik ve kapanış/yeniden açma sonuçları ayrı ayrı onaylanmadı.
+
+Model commit'i, ağırlık özeti/lisans bilgisi, 25 FPS/16 kHz/MFCC/kırpma
+ayrıntıları, ses başlangıç ofseti, test ve eksik doğrulamalar için
+[Aşama 07 ayrıntıları](docs/stage07-active-speaker.md) belgesine bakın.

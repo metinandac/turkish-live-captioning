@@ -11,6 +11,7 @@ requires-python = ">=3.10"
 dependencies = ["faster-whisper>=1.2.1,<2", "av<19", "sounddevice>=0.5,<0.6", "numpy>=1.26"]
 
 [project.optional-dependencies]
+active-speaker = ["torch==2.11.0", "scipy>=1.18,<2", "python_speech_features==0.6"]
 camera = [
     "mediapipe==1.5.0",
     "opencv-contrib-python==5.1.0.95",
@@ -24,4 +25,7 @@ diarization = [
 ]
 
 [tool.setuptools]
-packages = ["turkce_altyazi"]
+packages = ["turkce_altyazi", "turkce_altyazi._talknet"]
+
+[tool.setuptools.package-data]
+"turkce_altyazi._talknet" = ["LICENSE.md", "NOTICE.md"]

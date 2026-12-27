@@ -12,6 +12,14 @@ def main() -> None:
         description="Türkçe altyazı araçları.",
     )
     commands = parser.add_subparsers(dest="command")
+    active = commands.add_parser("active-speaker-check",help="Sesli videoda TalkNet ile konuşan yüzü kontrol et")
+    active.add_argument("video",type=Path)
+    active.add_argument("--start",type=float,default=0,help="Dosya zamanında başlangıç saniyesi")
+    active.add_argument("--seconds",type=float,help="İşlenecek kısa bölüm süresi (en fazla 300s)")
+    active.add_argument("--no-preview",action="store_true",help="Pencere açmadan özet üret")
+    active.add_argument("--play-audio",action="store_true",help="Önizlemede dosyanın sesini de çal")
+    active.add_argument("--report",type=Path,help="İsteğe bağlı zaman/skor JSON raporu; data/ altında tutun")
+    active.add_argument("--review",type=Path,help="Bu videoya ait önceki JSON skor raporunu yeniden çıkarım yapmadan incele")
     camera = commands.add_parser("camera-check", help="Kamerada yüz ve ağız bölgelerini takip et")
     camera.add_argument("--camera", type=int, default=0, help="Kamera numarası (varsayılan: 0)")
     camera.add_argument("--diagnostics", action="store_true", help="Görüntü/vektör olmadan kimlik bekleme koşullarını göster")
@@ -32,6 +40,24 @@ def main() -> None:
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
+        return
+    if args.command=="active-speaker-check":
+        if args.no_preview and args.play_audio:parser.error("--play-audio için önizleme açık olmalıdır.")
+        from .talknet_backend import ActiveSpeakerError
+        from .camera import CameraError
+        from .diarization import safe_error_details
+        try:
+            from .active_speaker import run
+            run(args.video,start=args.start,seconds=args.seconds,no_preview=args.no_preview,
+                play_audio=args.play_audio,report=args.report,review=args.review)
+        except KeyboardInterrupt:
+            parser.exit(130,"\nDurduruldu; dosya/model/önizleme kaynakları kapatıldı.\n")
+        except (ActiveSpeakerError,CameraError) as exc:
+            parser.exit(1,f"Hata: {exc}\n")
+        except ImportError:
+            parser.exit(1,'Hata: Kurulum için python -m pip install -e ".[camera,active-speaker]"\n')
+        except Exception as exc:
+            parser.exit(1,"Hata: Aktif konuşmacı kontrolü tamamlanamadı. "+safe_error_details(exc)+"\n")
         return
     if args.command == "camera-check":
         if args.camera < 0:
