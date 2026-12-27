@@ -5,9 +5,11 @@ Ses ve görüntü destekli, konuşmacı ayrıştırmalı Türkçe canlı altyaz�
 
 **Aşama 01**, faster-whisper ile WAV dosyasından Türkçe transkripsiyon ekler.
 İşlem CPU üzerinde int8 ile çalışır. **Aşama 02**, bağımsız mikrofon kontrolü
-ekler. Kamera ve arayüz henüz eklenmemiştir.
+ekler.
 
 **Aşama 03**, mikrofon sesinden terminalde geçici ve kesin Türkçe altyazı üretir.
+**Aşama 06**, bağımsız OpenCV penceresinde yüz ve ağız bölgelerini gösterip
+oturum içi görsel kişi kimliği ve geometrik iz üretir; altyazı-yüz eşleştirmesi yapmaz.
 
 PyAV bağımlılığı `av<19` ile sınırlandırılır: faster-whisper 1.2.1'in kullandığı
 `metadata_errors` argümanı PyAV 19'da kaldırılmıştır. Kurulum komutu uyumlu
@@ -752,3 +754,317 @@ Resmî kaynaklar: [pyannote.audio](https://github.com/pyannote/pyannote-audio),
 [bellekten ses girişi](https://github.com/pyannote/pyannote-audio/blob/main/src/pyannote/audio/core/io.py),
 [PyTorch kurulumu](https://pytorch.org/get-started/locally/),
 [TorchCodec uyumluluğu](https://github.com/pytorch/torchcodec#compatibility-with-torch-versions).
+
+## Aşama 06: kamera, yüz ve ağız bölgesi takibi
+
+Başlangıçta çalışma ağacı temizdi. `main`, Aşama 05'in `a95e558` commit'ini
+`bb8ae38` birleştirmesiyle içeriyordu. Çalışma dalı:
+`feature/camera-face-tracking`. Bu aşama yalnızca bağımsız kamera kontrolüdür.
+Aktif konuşmacı, TalkNet, dudaktan kelime tanıma ve altyazıları yüzlerle
+eşleştirme uygulanmaz; kamera mikrofon açmaz ve Diart başlatmaz.
+
+### Uyumluluk ve kurulum
+
+MediaPipe'ın güncel Tasks API'si ve `FaceLandmarker` VIDEO modu kullanılır;
+eski `mp.solutions.face_mesh` API'sine bağımlılık yoktur. Resmî Python
+kurulum belgesi 3.9–3.14 desteği bildirir. Bu makinede aşağıdaki sürümlerle
+gerçek import, CPU model yükleme ve bellekte kare çıkarımı doğrulandı:
+
+| Bileşen | Ana `.venv` içinde doğrulanan sürüm |
+| --- | --- |
+| Python | 3.14.0, Windows x64 |
+| MediaPipe | 1.5.0 |
+| opencv-contrib-python | 5.1.0.95 (`cv2` 5.1.0, WIN32UI) |
+| NumPy | 2.5.4, mevcut sürüm korundu |
+| Pillow | 13.0.0, Türkçe etiket çizimi |
+
+Kurulum önce mevcut NumPy sabit tutularak dry-run ile kontrol edildi.
+Yalnızca MediaPipe, opencv-contrib-python ve absl-py eklendi; mevcut ses
+paketleri değiştirilmedi. MediaPipe zaten opencv-contrib-python ister;
+aynı `cv2` alanını paylaşan opencv-python veya headless çeşidini ayrıca
+kurmayın. GUI için masaüstü paketi gerekir. `.venv-diart` değiştirilmez;
+kamera bağımlılıklarını bu NumPy 1 ortamına kurmayın.
+
+Proje kökünde PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[camera]"
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m turkce_altyazi camera-check
+```
+
+Başka kamera seçmek için:
+
+```powershell
+.\.venv\Scripts\python.exe -m turkce_altyazi camera-check --camera 1
+```
+
+`--camera` sıfır veya pozitif tam sayı olmalıdır; varsayılan 0'dır. Kamera
+açılamazsa numarayı, Windows **Gizlilik ve güvenlik > Kamera** izinlerini
+ve kamerayı kullanan Teams/Zoom gibi uygulamaları kontrol edin. Okuma hatası
+ayrı mesajla bildirilir. `q`, pencerenin kapatma düğmesi veya Ctrl+C oturumu
+sonlandırır; kamera, Face Landmarker ve OpenCV pencereleri bırakılır.
+
+### Model ve veri
+
+İlk kullanımda resmî Google sunucusundan Face Landmarker float16/v1 modeli
+`models/face_landmarker.task` yoluna indirilir (3.758.596 bayt). İlk indirme
+internet ve klasöre yazma izni gerektirir; sonraki kullanım yerel modelle
+çalışır. HF_TOKEN gerekmez; mevcut ses token yapılandırması değiştirilmez.
+Model SHA-256 özeti:
+
+```text
+64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff
+```
+
+İndirme boyutu/özeti doğrulanmadan dosya yerleştirilmez. Mevcut dosyanın özeti
+uyuşmuyorsa hata verilir ve dosya otomatik değiştirilmez. Model bozuksa,
+yalnızca bu dosyayı inceleyip kaldırdıktan sonra komutu yeniden çalıştırarak
+resmî kopyayı indirebilirsiniz; sanal ortamları silmek gerekmez.
+MediaPipe'ın yerel dosya açması Türkçe Windows yollarında hata verdiği için
+model Python üzerinden okunup `model_asset_buffer` ile bellekte yüklenir.
+
+Oturum içinde kadrajdan dönen kişiyi yalnızca kutu konumuyla eşleştirmemek
+için OpenCV Zoo'nun YuNet ve SFace modelleri de kullanılır. İlk çalıştırmada
+aşağıdaki herkese açık ağırlıklar resmî OpenCV deposundan indirilir; SHA-256
+doğrulandıktan sonra `models/` altında tutulur. Mevcut OpenCV paketi yeterlidir;
+yeni Python ortamı veya ek paket gerekmez. Türkçe Windows yolları için bu
+modeller de bellekteki ONNX tamponuyla yüklenir.
+
+| Model | Boyut | SHA-256 |
+| --- | --- | --- |
+| `face_detection_yunet_2023mar.onnx` | 232.589 bayt | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
+| `face_recognition_sface_2021dec.onnx` | 38.696.353 bayt | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
+
+Kareler, kırpılmış yüzler, SFace özellikleri ve koordinat geçmişi diske
+yazılmaz veya sunucuya gönderilmez. Yalnızca model indirme ağ erişimi yapar.
+Kimlik şablonları yalnızca oturumun RAM belleğinde tutulur; q, pencere kapatma,
+Ctrl+C ve hata yollarında galeri/adayı oluşturan vektörler sıfırlanır, izler
+ve bağlar temizlenir, model nesneleri bırakılır. Komut yeni oturumda önceki
+kişileri hatırlamaz. Herkese açık model ağırlıkları yüz şablonlarından ayrıdır;
+`models/`, `*.task`, `*.onnx` ile Git dışındadır. `.env`, ses kayıtları ve
+sanal ortam dışlama kuralları korunur.
+
+### Tespit ve takip ayrı işlemlerdir
+
+Face Landmarker CPU üzerinde en fazla dört yüz için işaret noktaları üretir;
+dört bir kapasite sınırıdır, her yüzün bulunacağı anlamına gelmez. Yüz kutusu
+işaret noktalarının sınırlarından, ağız bölgesi resmî 40 dudak noktasından
+elde edilir. Üstte **Görünen yüz: N** o karedeki tespit sayısını gösterir;
+bu sayı en son verilen kişi kimliği veya bellekteki kişi sayısı değildir.
+Örneğin yalnızca `Takip ID 6` görünüyorsa yüz sayısı yine **1** olur.
+Kimlik belirlenince `Takip ID 1`, `Takip ID 2` etiketleri gösterilir; bunlar
+gerçek isim veya Diart konuşmacı numaralarıyla bağlantılı değildir. Görüntü
+aynalanmaz; koordinatlar ham kareye aittir.
+
+İlk fiziksel denemede kullanıcı tek başına başını çevirip geri baktığında
+etiketin `Yüz 6`'ya kadar çıktığını bildirdi. Eski kod bir saniyelik geometrik
+izi kişi kimliği gibi gösteriyor ve dönüşte yeni numara üretiyordu. Düzeltme
+yalnızca zaman aşımını uzatmaz; iki ayrı yaşam döngüsü kullanır:
+
+| Katman / durum | Kural |
+| --- | --- |
+| Geometrik iz | Hareket, kutu örtüşmesi ve boyuttan kısa iz oluşturulur. Bir saniyede sona erebilir; numarası kullanıcıya kişi kimliği olarak verilmez. |
+| Aktif kişi kimliği | Bu karede görsel eşleşmesi doğrulanan kişi. Aynı kimlik aynı karede iki yüze verilmez. |
+| Kısa kayıp kimlik | Son doğrulanmış gözlemden beri iki saniyeden az geçti; kimlik bellekte korunur. |
+| Oturumda yeniden eşleştirilebilir kimlik | İki saniye veya daha uzun kayıp; geometriden bağımsız olarak görsel şablonla geri alınabilir. Oturum bitene kadar saklanır. |
+
+Geometrik eşleşmede maliyet `0.65 * normalize merkez uzaklığı + 0.35 *
+(1 - IoU)`; alan oranı 0.2–5, uzaklık önceki yüz boyutunun en fazla 1.5
+katı, maliyet en fazla 0.9'dur. İki yönde en iyi eşleşme ve ikinci adaydan
+en az 0.12 fark aranır. Hareket tahmini en fazla 0.25 saniyeye uzatılır;
+baş çevirmenin son hızını uzun süre ileri taşımaz. Bu geometri kişi tanımaz.
+
+### Oturum içi görsel yeniden eşleştirme ve belirsizlik
+
+YuNet beş yüz hizalama noktasını bulur; MediaPipe yüzüyle tekil örtüşmesi
+varsa SFace için hizalanmış yüz oluşturulur. YuNet skoru en az 0.9, kutu
+kenarı en az 64 piksel olmalı; kırpılmış, aşırı açılı, neredeyse tamamen
+siyah/beyaz, kontrastsız veya bulanık örnekler kimlik kanıtı olarak kullanılmaz. Özellikler normalize
+edilmiş 128 bileşenli vektörlerdir. En fazla 32 kişi ve kişi başına üç
+başlangıç şablonu tutulur; geometrik eşleşme şablonları güncellemez.
+
+- Yeni kimlik ve kayıptan dönüş için en az üç tutarlı kaliteli gözlem ve
+  en az 250 ms gözlem aralığı gerekir. Özellikler arasında 750 ms'den uzun
+  ara olursa doğrulama yeniden başlar. Kayıptan dönüş doğrulaması kimlik
+  adayına bağlıdır; geometrik iz silinse veya konum değişse de ilerleyebilir.
+- Eski kimliğe dönüşte iki en yakın şablonun ortalama kosinüs benzerliği en
+  az 0.65, sonraki kişi adayından ve aynı kişiye aday diğer yüzden fark en
+  az 0.15 olmalıdır. Görsel kanıt açık olduğunda geometrik belirsizliği
+  çözebilir. Bu sayılar model olasılığı veya güven yüzdesi değildir.
+- Mevcut herkese benzerlik 0.35'in altındaysa yeni kişi doğrulaması yapılır.
+  0.35–0.65 arası veya yakın adaylar varsa yeni numara da zorlanmaz;
+  `Kimlik belirsiz` / `Kimlik bekliyor` gösterilir. Kapasite dolarsa yeni
+  kişi belirsiz kalır; eski şablonlar sessizce silinmez.
+- Kesintisiz geometrik devamlılıkta, son görsel doğrulamadan itibaren en
+  fazla bir saniye `Kimlik bekliyor (önceki ID N)` ipucu verilebilir.
+  **Bu bir atanmış kimlik değildir:** sonuçtaki `track_id=None`, yalnızca
+  `candidate_id=N` olur. Tespit kaybından sonra geometriyle eski kimlik
+  otomatik verilmez. Farklı veya düşük kaliteli yüz aynı konuma geldiğinde
+  önceki kişinin kimliğini sessizce devralmaz.
+
+Baş tamamen çevrildiğinde yüz bulunmayabilir veya özellik kullanılamayabilir;
+o karede yüz sayısı 0 ya da kimlik bekliyor olabilir. Bellekteki kimlik
+silinmez; yüz tekrar yeterli kalitede görünür ve eşleşirse eski kimliği alır.
+Kötü ışık, gözlük, çok küçük yüz, tam profil, benzer yüzler ve fotoğraf/video
+ile yanıltma hâlâ yanlış kabul veya belirsizlik üretebilir. Canlılık kontrolü
+yoktur. Genel kimlik doğruluğu, her dönüşte aynı numara veya farklı herkesi
+kusursuz ayırma garantisi verilmez. OpenCV örneğindeki 0.363 LFW eşiği bu
+kameranın kalibre edilmiş eşiği değildir; uygulamanın daha temkinli eşikleri
+de ayrı bir doğruluk test kümesiyle kalibre edilmiş sayılmaz.
+
+### Zamanlar ve küçük sonuç yapısı
+
+Her başarılı kamera okumasından hemen sonra `time.monotonic_ns()` alınır.
+`FrameTracks` yalnızca son kare için bellekte tutulur:
+
+```text
+frame_index: oturum içi artan kare numarası
+captured_at_ns: monoton saat üzerinde mutlak kare teslim zamanı
+faces: (track_id veya None, detection.box, detection.mouth, state)
+missing_ids: kısa süreli kayıp izler
+dormant_ids: oturum belleğinde görsel yeniden eşleştirme bekleyen kimlikler
+visible_count: len(faces), kişi kimliği sayacı değil
+expired_ids: eski sonuç yapısıyla uyumluluk alanı; kişi katmanında boş
+```
+
+Kutu `(x1,y1,x2,y2)`, ağız noktaları `(x,y)` ve bütün koordinatlar 0–1
+aralığındadır. Durumlar `new`, `tracked`, `reacquired`, `pending`, `ambiguous`,
+`coasting`. `candidate_id` yalnızca doğrulanmamış geometrik ipucudur. Sonuç
+yapısına yüz özellikleri eklenmez ve komut bitişte sonuç/geçmiş döndürmez.
+Önizlemede oturum başlangıcına göre süre de yazılır. MediaPipe için ayrıca
+artan tam milisaniye üretilir; iki kare aynı milisaniyeye denk gelirse yalnızca
+MediaPipe girdisi 1 artırılır. Asıl nanosaniye damgası sonuçta korunur.
+Bu, kamera sensörünün pozlama zamanı değildir; sürücü tamponu/okuma gecikmesi
+kalibre edilmedi. Sonraki ses-görüntü çalışması bunu donanım eşzamanlaması
+varmış gibi yorumlamamalıdır. Senkron okuma/çıkarım döngüsü ve yalnızca son
+kare sonucu kullanılır; sınırsız kare veya takip geçmişi kuyruğu yoktur.
+
+### Doğrulananlar ve fiziksel kamera kabulü
+
+Ana ortamda 102 testin 101'i geçti; yalnızca Diart ortamına özgü test atlandı.
+Ayrı Diart ortamındaki 27 ses/IPC regresyon testi geçti. Her iki ortamda
+`pip check` temiz; mevcut `transcribe ornek.wav` gerçek Türkçe çıktı verdi.
+Kamera CLI yardım ve negatif cihaz numarası kontrolü de doğrulandı.
+
+MediaPipe tespit kontrolünde gerçek CPU modeli boş karede sıfır yüz,
+resmî örnek portrede bir yüz ve portrenin iki kopyasında iki yüz üretti.
+Bu yalnızca tespit/çizim kontrolüdür; aynı portrenin kopyaları iki farklı
+kişi kimliğini doğrulamaz.
+
+Yeni YuNet/SFace/MediaPipe hattı iki farklı resmî örnek portreyle bellekte
+denendi: ilk kimlik, beş saniyelik ara sonrası aynı kimliğe dönüş, aynı
+konuma farklı kişinin gelişi ve iki portrenin konum değiştirmesi geçti.
+İki kişinin ID'leri sırasıyla 1/2 ve yer değiştirince 2/1 oldu. Test sonunda
+oturum galerisi temizlendi. Örnek baş ölçekleri testte eşitlendi; resim
+yerleştirme/aydınlık değişikliği fiziksel üç boyutlu baş çevirme değildir.
+Hiçbir örnek görüntü, kırpım, vektör veya rapor dosyası yazılmadı.
+
+Tekrarlanabilir gerçek model kontrolü (örnek portreleri internetten belleğe alır):
+
+```powershell
+.\.venv\Scripts\python.exe scripts/check_camera_identity.py
+```
+
+Otomatik testler geometrik iz ile kişi kimliğini ayrı kontrol eder: tespit
+sırası değişimi, iki kişinin konum değişimi, baş çevirmede özellik kaybı,
+altı uzun çıkış/dönüşte aynı kimliği geri alma, aynı konuma farklı kişinin
+gelişi, düşük kaliteli yüze eski kimliğin verilmemesi ve yakın adayların
+belirsiz kalması. Yeni kimlik için çoklu gözlem, sınırlı galeri, görünür yüz
+sayısının ID'den ayrı olması ve kapanışta vektörlerin sıfırlanması da sınanır.
+Sahte kamera/pencere ile kamera açılamaması, okuma/çıkarım hatası, q,
+pencereyi kapatma, Ctrl+C ve tekrar oturum açıldığında kaynak temizliği
+denetlendi. Model özeti ve hatalı indirme kontrolleri de test edildi.
+
+**Bu düzeltmenin fiziksel baş çevirme ve iki kişi kabulü henüz yapılmadı.**
+Önceki fiziksel denemedeki gereksiz ID artışı yukarıda kaydedildi; yazılım
+ve örnek portre sonuçları yeni donanım testi yerine geçmez. Kullanıcının komutu:
+
+```powershell
+.\.venv\Scripts\python.exe -m turkce_altyazi camera-check --camera 0
+```
+
+1. Tek kişi başını birkaç kez çevirip geri baksın. Özellik yetersizken
+   kimlik bekleyebilir; tekrar net görünüşte eski kimlik geri geliyor mu?
+   Yalnızca bir yüz tespit ediliyorsa sayaç 1 kalıyor mu?
+2. Kısa tespit kaybı ve birkaç saniyelik kadrajdan çıkış/dönüşü deneyin.
+   Kaliteli görsel eşleşmede eski kimlik geri geliyor mu; belirsizlikte
+   yeni numara veya zorlanmış eşleşme yerine bekleme görülüyor mu?
+3. Önceki kişi çıktıktan sonra farklı kişi aynı konuma gelsin. Eski kimlik
+   otomatik verilmeden yeni kişi doğrulaması veya belirsizlik görülüyor mu?
+4. İki kişi aynı anda hafifçe hareket edip konum değiştirsin; kimlikler
+   görsel kanıtla korunuyor mu, kararsız eşleşme belirsiz kalıyor mu?
+5. q, pencere kapatma ve Ctrl+C sonrasında kamera tekrar kullanılabiliyor
+   mu; yeni oturum önceki kimlik galerisini hatırlamadan başlıyor mu?
+
+### Kimlik beklemesi için görüntüsüz tanılama
+
+Tek yüz/ağız tespiti, kimlik özelliğinin üretildiğini veya çoklu gözlemin
+tamamlandığını göstermez. Kimlik bekliyorsa aynı akışta ölçüm yapın:
+
+```powershell
+.\.venv\Scripts\python.exe -m turkce_altyazi camera-check --camera 0 --diagnostics
+```
+
+Terminale saniyede en fazla bir `[kamera-tani]` JSON satırı, kapanışta da
+kalan özet yazılır. Normal komutun kalite/kimlik eşikleri tanılama açılınca
+değişmez. Satırlarda kare/gözlem sayısı, görüntü boyutu, kare aralığı,
+okuma/MediaPipe/özellik/kimlik işlem süreleri ve aşağıdaki koşullar bulunur.
+Görüntü, koordinat dizileri, hizalanmış yüz veya özellik vektörleri
+yazılmaz. Çıktı yalnızca izin verilen koşul adları ve sayısal ölçülerdir;
+uygulama dosyaya rapor kaydetmez. Son ölçüm ve sayaçlar kapanışta temizlenir.
+
+| Aşama / neden | İncelenecek alanlar |
+| --- | --- |
+| `no_yunet_face` | MediaPipe yüz buldu ama YuNet hizalama yüzü bulamadı; `yunet_faces` |
+| `association_iou_low` / `association_ambiguous` | `best_iou`, `iou_min`, aday farkı |
+| `face_too_small`, `clipped_face`, açı koşulları | `min_side_px`, `eye_width_px`, `eye_tilt`, `nose_ratio`, `mouth_ratio` ve gerekli sınırlar |
+| `exposure_clipped` | `black_fraction` / `white_fraction` en az 0.95; piksellerin neredeyse tümü 0–4 veya 251–255 aralığında |
+| `contrast_low` | `p95-p05` gri seviye aralığı 8'den az |
+| `sharpness_low` | Hizalanmış gri yüzün Laplacian varyansı `sharpness`, gereken `sharpness_min=60` |
+| `feature_ready` | Özellik üretildi; bundan sonra kimlik doğrulaması incelenir |
+| `enrollment_confirming` / `reid_confirming` | `hits` / `required_hits`, `span_ms` / `required_span_ms` |
+| `reset=feature_changed` | Ardışık özelliğin `stability` değeri gereken 0.75'in altında |
+| `reset=gap_exceeded` | Gözlemler arası süre `confirmation_gap_ms`, 750 ms sınırını aştı |
+| `motion_track_expired` | Geometrik iz sona erdi, yeni kişi doğrulamasının eski geçici gözlemleri atıldı |
+| `gallery_uncertain` / `gallery_full` | Aday benzerlik/fark koşulu veya 32 kişilik kapasite |
+
+`reasons` aralıktaki tüm koşul sayımlarını, `faces` son karenin ölçülerini
+gösterir. `discarded_confirmations`, `discard_reason` ve `discarded_gap_ms`
+önceki gözlemlerin neden sıfırlandığını açıklar. Bir anlık başarılı kare,
+aralıktaki tekrar eden retleri veya sıfırlamaları gizlemez.
+
+Kullanıcının düz bakmasına rağmen 20 saniyeden uzun beklediği fiziksel
+denemede kök neden tanılamayla belirlendi: 24/24 kare
+`brightness_out_of_range` nedeniyle reddedildi. Ortalama parlaklık yaklaşık
+30.1 iken eski sabit alt sınır 40'tı. YuNet skoru 0.935, IoU 0.829–0.839,
+yüz boyutu yaklaşık 156 piksel, keskinlik 68.4–68.7 ve kare aralığı yaklaşık
+46–78 ms idi. Boyut/açı/keskinlik koşulları geçiyordu; galeri boştu ve
+özellik kimlik aşamasına hiç ulaşmıyordu. Çoklu gözlem veya CPU yetişememe
+bu paylaşılan kayıttaki engel değildi.
+
+Düzeltmede 40 sınırı rastgele düşürülmedi: ortalama parlaklık yalnızca
+bilgilendirme ölçüsüdür. Yüz/arka plan içeriğinden etkilenen bu ortalama
+yerine doygun piksel oranı ve yüzde 5–95 kontrast aralığı ölçülür. Neredeyse
+boş/doygun/kontrastsız görüntü reddedilir; mevcut keskinlik, model güven,
+eşleşme ve çoklu gözlem koşulları korunur. SFace girdisine histogram veya
+parlaklık dönüşümü uygulanmaz. Ortalama 30 ve yeterli yapısı olan sentetik
+gri örnek, siyah/beyaz/düz örneklerin reddi ve gerçek iki portre kimlik
+regresyonu geçti. Kullanıcı düzeltme sonrasında fiziksel kamerada
+`Takip ID 1` oluştuğunu bildirdi; bu bekleme sorununun giderildiği sınırlı
+olarak doğrulandı. Ek tanılama satırı istenmedi. Yeni parlaklık/kontrast
+ölçüleri paylaşılmadı; baş çevirme, uzun çıkış/dönüş veya iki kişi kabulü
+bu bildirimle doğrulanmış sayılmaz. Bu ölçütler farklı kameralar için genel
+doğruluk garantisi değildir.
+
+Donanımda denenmeyen davranışlar başarılı sayılmaz; genel takip doğruluğu
+veya ölçülmüş bir doğruluk yüzdesi iddia edilmez.
+
+Resmî kaynaklar:
+[MediaPipe Python desteği](https://developers.google.com/edge/mediapipe/solutions/setup_python),
+[Face Landmarker Python/VIDEO API](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker?tab=Python),
+[resmî model indirme örneği](https://github.com/google-ai-edge/mediapipe-samples/blob/main/examples/face_landmarker/android/app/download_tasks.gradle),
+[OpenCV kamera okuma ve kapatma](https://opencv.org/reading-and-writing-videos-using-opencv/),
+[tek OpenCV paketi kullanımı](https://pypi.org/project/opencv-python/),
+[OpenCV YuNet/SFace hizalama ve özellik API'si](https://docs.opencv.org/4.x/d0/dd4/tutorial_dnn_face.html),
+[OpenCV Zoo SFace modeli ve lisansı](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface).
