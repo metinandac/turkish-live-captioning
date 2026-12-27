@@ -12,6 +12,9 @@ def main() -> None:
         description="Türkçe altyazı araçları.",
     )
     commands = parser.add_subparsers(dest="command")
+    camera = commands.add_parser("camera-check", help="Kamerada yüz ve ağız bölgelerini takip et")
+    camera.add_argument("--camera", type=int, default=0, help="Kamera numarası (varsayılan: 0)")
+    camera.add_argument("--diagnostics", action="store_true", help="Görüntü/vektör olmadan kimlik bekleme koşullarını göster")
     transcribe = commands.add_parser("transcribe", help="WAV dosyasını Türkçe metne dönüştür")
     transcribe.add_argument("wav", type=Path, help="Türkçe konuşma içeren WAV dosyası")
     transcribe.add_argument("--model", default="small", help="Çok dilli Whisper modeli (varsayılan: small)")
@@ -29,6 +32,15 @@ def main() -> None:
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
+        return
+    if args.command == "camera-check":
+        if args.camera < 0:
+            parser.error("--camera sıfır veya pozitif bir tam sayı olmalıdır.")
+        from .camera import CameraError, camera_check
+        try:
+            camera_check(args.camera,diagnostics=args.diagnostics)
+        except CameraError as exc:
+            parser.exit(1,f"Hata: {exc}\n")
         return
     if args.command in ("mic-check", "live"):
         if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
